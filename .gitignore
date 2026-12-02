@@ -42,6 +42,7 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/publish-v1.9.23.yml
+!/.github/workflows/publish-v1.9.24.yml
 !/release/
 /release/*
 !/release/v1.9.23/
@@ -49,6 +50,11 @@
 !/release/v1.9.23/HonorTransparentKeyboard-v1.9.23.apk
 !/release/v1.9.23/RELEASE_NOTES.md
 !/release/v1.9.23/SHA256SUMS
+!/release/v1.9.24/
+/release/v1.9.24/*
+!/release/v1.9.24/HonorTransparentKeyboard-v1.9.24.apk
+!/release/v1.9.24/RELEASE_NOTES.md
+!/release/v1.9.24/SHA256SUMS
 !/src/main/java/local/honor/transparentkeyboard/GlassLook.java
 !/src/main/java/local/honor/transparentkeyboard/HonorBackdropTone.java
 !/src/main/java/local/honor/transparentkeyboard/HonorKeyGlass.java
