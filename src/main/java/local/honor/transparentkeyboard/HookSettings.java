@@ -20,6 +20,8 @@ final class HookSettings {
     int hapticInterval;
     int hwWash;
     int hnLiquidTest;
+    int inkMode;
+    int aiWriting;
     long restart;
 
     interface Source {
@@ -44,6 +46,8 @@ final class HookSettings {
         h.hapticInterval = VisualControls.clamp(source.getInt("hapticInterval", PreviewSettings.DEFAULT_HAPTIC_INTERVAL), 20, 120);
         h.hwWash = source.getInt("hwWash", 0) == 1 ? 1 : 0;
         h.hnLiquidTest = source.getInt("hnLiquidTest", PreviewSettings.DEFAULT_HN_LIQUID_TEST) == 1 ? 1 : 0;
+        h.inkMode = VisualControls.clamp(source.getInt("inkMode", 0), 0, 2);
+        h.aiWriting = source.getInt("aiWriting", 1) == 1 ? 1 : 0;
         h.restart = source.getLong("restart", 0);
         return h;
     }

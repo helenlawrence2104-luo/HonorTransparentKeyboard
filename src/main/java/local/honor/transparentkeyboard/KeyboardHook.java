@@ -33,6 +33,8 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
     private static final ThreadLocal<Object> toolbarBackground = new ThreadLocal<>();
     private static final ThreadLocal<int[]> toolbarDepth = new ThreadLocal<>();
     private static volatile int glass = PreviewSettings.DEFAULT_GLASS;
+    private static volatile int inkMode = 0;
+    private static volatile boolean aiWritingEnabled = true;
     /** v1.7: 0 = hide Baidu handwriting-area white wash (0x38FFFFFF over the app), 1 = native. */
     private static volatile int hwWash = 0;
     private static final java.util.Set<String> seenRects = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
@@ -48,6 +50,9 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
     private static final ThreadLocal<int[]> scaleDepth = new ThreadLocal<>();
     private static volatile boolean scaleErrorLogged;
     private static String lastPanelGeo = "", lastPanelRegion = "";
+    private static volatile android.graphics.Rect hideBtnRect;
+    private static volatile float lastPanelTop;
+    private static boolean hideBtnDown;
     private static final LabelDrawIsolation.CanvasOps HOOK_CANVAS_OPS = new LabelDrawIsolation.CanvasOps() {
         @Override public void restoreToCount(Object canvas, int saveId) {
             if (canvas instanceof android.graphics.Canvas) {
@@ -158,13 +163,19 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) { return null; }
     }
     private static void tintProvenLabelText(XC_MethodHook.MethodHookParam p, android.graphics.Canvas canvas, android.graphics.Paint paint) {
-        if (!inLabelDraw()) return;
+        boolean inScope = inLabelDraw();
         HonorBackdropTone.Tone tone = HonorBackdropTone.current();
-        boolean lightInk = tone == HonorBackdropTone.Tone.DARK
-                || (tone != HonorBackdropTone.Tone.LIGHT && Glass.night);
-        boolean darkInk = tone == HonorBackdropTone.Tone.LIGHT && Glass.night;
-        if (!LabelDrawIsolation.shouldTint(true,
-                LabelDrawIsolation.canvasMatches(currentScopeCanvas(), canvas), lightInk || darkInk, glass)) return;
+        boolean lightInk = inkMode == 1 || (inkMode == 0 && (tone == HonorBackdropTone.Tone.DARK
+                || (tone != HonorBackdropTone.Tone.LIGHT && Glass.night)));
+        boolean darkInk = inkMode == 2 || (inkMode == 0 && (tone == HonorBackdropTone.Tone.LIGHT && Glass.night));
+        if (inScope) {
+            if (!LabelDrawIsolation.shouldTint(true,
+                    LabelDrawIsolation.canvasMatches(currentScopeCanvas(), canvas), lightInk || darkInk, glass)) return;
+        } else {
+            if (!lightInk || paint == null) return;
+            int c = paint.getColor();
+            if (((c >> 16) & 0xff) > 120 || ((c >> 8) & 0xff) > 120 || (c & 0xff) > 120) return;
+        }
         if (paint == null) return;
         LabelDrawIsolation.CallResources st = callOf(p);
         try {
@@ -180,6 +191,18 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
     }
     private static void restoreProvenLabelText(XC_MethodHook.MethodHookParam p) {
         cleanupCall(p, null);
+    }
+    private static void launchAiWriting(String text) {
+        if (context == null) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setClassName("com.hihonor.fileservice", "com.hihonor.fileservice.writingtools.view.AIReadWriteToolsActivity");
+            intent.putExtra("AppClipType", "AICreation");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            context.startActivity(intent);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": launchAiWriting " + t);
+        }
     }
     /** Narrow proven IME signature only: drawText(String,float,float,Paint). Never read the String. */
     private static final XC_MethodHook provenImeDrawTextHook = new XC_MethodHook() {
@@ -199,6 +222,31 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
                     : XposedHelpers.findClass(name, android.graphics.Canvas.class.getClassLoader());
                 XposedHelpers.findAndHookMethod(cls, LabelDrawIsolation.PROVEN_DRAW_TEXT_NAME,
                     String.class, float.class, float.class, android.graphics.Paint.class, provenImeDrawTextHook);
+                XposedHelpers.findAndHookMethod(cls, "drawBitmap",
+                    android.graphics.Bitmap.class, android.graphics.Rect.class, android.graphics.RectF.class, android.graphics.Paint.class,
+                    new XC_MethodHook() {
+                        private final ThreadLocal<android.graphics.ColorFilter> savedFilter = new ThreadLocal<>();
+                        @Override protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!inLabelDraw()) return;
+                            android.graphics.Paint paint = (android.graphics.Paint) param.args[3];
+                            if (paint == null) return;
+                            HonorBackdropTone.Tone tone = HonorBackdropTone.current();
+                            boolean lightInk = inkMode == 1 || (inkMode == 0 && (tone == HonorBackdropTone.Tone.DARK
+                                    || (tone != HonorBackdropTone.Tone.LIGHT && Glass.night)));
+                            if (!lightInk) return;
+                            savedFilter.set(paint.getColorFilter());
+                            paint.setColorFilter(new android.graphics.PorterDuffColorFilter(0xffffffff, android.graphics.PorterDuff.Mode.SRC_IN));
+                        }
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            android.graphics.Paint paint = (android.graphics.Paint) param.args[3];
+                            if (paint != null && savedFilter.get() != null) {
+                                paint.setColorFilter(savedFilter.get());
+                            } else if (paint != null && inLabelDraw()) {
+                                paint.setColorFilter(null);
+                            }
+                            savedFilter.remove();
+                        }
+                    });
                 XposedBridge.log(TAG + ": label ink hook on " + name + ".drawText(String,float,float,Paint)");
             } catch (Throwable t) { XposedBridge.log(TAG + ": label ink hook skipped for " + name + " " + t); }
         }
@@ -301,7 +349,10 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     android.graphics.Rect r = (android.graphics.Rect)p.args[3];
                     try {
-                    if (isButtonShape(r)) beginToolbarScale(p, (android.graphics.Canvas)p.args[0], r.exactCenterX(), r.exactCenterY());
+                    if (isButtonShape(r)) {
+                        beginToolbarScale(p, (android.graphics.Canvas)p.args[0], r.exactCenterX(), r.exactCenterY());
+                        if (r.left > 500) hideBtnRect = new android.graphics.Rect(r);
+                    }
                     } catch (Throwable t) {
                         endToolbarScale(p, (android.graphics.Canvas)p.args[0]);
                         throw t;
@@ -327,7 +378,7 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
                     Glass.night = (((android.view.View)p.thisObject).getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
                     android.view.ViewGroup vg = (android.view.ViewGroup)p.thisObject;
                     boolean nativeAppearance = useNativeGlass();
-                    HonorKeyGlass.prepare(vg, nativeAppearance);
+                    HonorKeyGlass.prepare(vg, nativeAppearance, blur);
                     if (!nativeAppearance) HonorBackdropTone.detach(vg);
                     if (glass <= 0) return;
                     String geo = vg.getWidth() + "x" + vg.getHeight();
@@ -354,18 +405,50 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
                     } catch (Throwable ignored) {}
                     if (!String.valueOf(region).equals(lastPanelRegion)) { lastPanelRegion = String.valueOf(region); XposedBridge.log(TAG + ": panel tint region=" + region + " view=" + geo); }
                     if (region == null) return; // unknown bounds: draw nothing rather than fog the app
+                    int[] vloc = new int[2];
+                    vg.getLocationOnScreen(vloc);
+                    lastPanelTop = vloc[1] + region.top;
                     android.graphics.Canvas cv = (android.graphics.Canvas)p.args[0];
                     android.graphics.RectF base = new android.graphics.RectF(region);
                     if (nativeAppearance && base.intersect(0, 0, vg.getWidth(), vg.getHeight())
                             && base.height() >= 24 * dp()
                             && HonorKeyGlass.drawPanel(vg, cv, base,
-                                    Math.min(18 * dp(), base.height() / 2), degree, Glass.night)) return;
+                                    Math.min(18 * dp(), base.height() / 2), degree, Glass.night, blur)) return;
                     int save = cv.save();
                     try {
                     cv.clipRect(region);
                     cv.drawColor(Glass.panelTint(glass));
                     } finally {
                     cv.restoreToCount(save);
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(android.view.ViewGroup.class, "dispatchTouchEvent", android.view.MotionEvent.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!aiWritingEnabled) return;
+                    if (!"com.android.internal.policy.DecorView".equals(p.thisObject.getClass().getName())) return;
+                    android.graphics.Rect r = hideBtnRect;
+                    if (r == null || lastPanelTop <= 0) return;
+                    android.view.MotionEvent ev = (android.view.MotionEvent) p.args[0];
+                    int action = ev.getActionMasked();
+                    float pad = 20 * dp();
+                    float top = lastPanelTop;
+                    float bottom = top + r.height() + 45 * dp();
+                    boolean hit = ev.getRawX() >= r.left - pad && ev.getRawX() <= r.right + pad
+                            && ev.getRawY() >= top && ev.getRawY() <= bottom;
+                    if (action == android.view.MotionEvent.ACTION_DOWN && hit) {
+                        hideBtnDown = true;
+                        p.setResult(Boolean.TRUE);
+                    } else if (hideBtnDown) {
+                        if (action == android.view.MotionEvent.ACTION_UP) {
+                            hideBtnDown = false;
+                            if (hit) launchAiWriting("");
+                            p.setResult(Boolean.TRUE);
+                        } else if (action == android.view.MotionEvent.ACTION_CANCEL) {
+                            hideBtnDown = false;
+                        } else {
+                            p.setResult(Boolean.TRUE);
+                        }
                     }
                 }
             });
@@ -539,8 +622,7 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod("com.baidu.input.ime.transparency.TransparencyStyleApplier", p.classLoader,
             "k", float.class, int.class, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    if (useNativeGlass() && (Integer) p.args[1] == 0) p.setResult(0);
-                    else if (VisualControls.blurOverrideApplies(blur)) p.setResult(blur);
+                    if (VisualControls.blurOverrideApplies(blur)) p.setResult(blur);
                 }
             });
         XposedHelpers.findAndHookMethod("com.baidu.input.ime.transparency.TransparencyMaterialParams", p.classLoader,
@@ -691,13 +773,14 @@ public final class KeyboardHook implements IXposedHookLoadPackage {
             degree = h.degree;
             material = h.material;
             blur = h.blur;
+            inkMode = h.inkMode;
+            aiWritingEnabled = h.aiWriting == 1;
             followSystem = b.getInt("followSystem", 1) == 1;
             if (followSystem) {
                 HonorSystemAppearance appearance = HonorSystemAppearance.read(
                         context.getContentResolver(), material, degree);
                 degree = appearance.degree;
                 material = appearance.material;
-                blur = -1;
                 systemTransparencyEnabled = appearance.enabled;
             }
             keyTransparency = h.keys;

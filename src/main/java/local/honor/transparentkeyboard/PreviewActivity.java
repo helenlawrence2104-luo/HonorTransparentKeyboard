@@ -47,6 +47,41 @@ public final class PreviewActivity extends Activity {
             background.setVisibility(checked ? android.view.View.GONE : android.view.View.VISIBLE);
         });
         slider("按键和工具栏底板", "keys", PreviewSettings.DEFAULT_KEYS, 0, 100, "%");
+        slider("背景高斯模糊", "blur", PreviewSettings.DEFAULT_BLUR, 0, 60, "");
+        text("文字颜色", 14);
+        RadioGroup inkGroup = new RadioGroup(this);
+        inkGroup.setOrientation(RadioGroup.HORIZONTAL);
+        String[] inkNames = {"自动", "强制白字", "强制黑字"};
+        int savedInk = prefs.getInt("inkMode", 0);
+        for (int i = 0; i < inkNames.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(inkNames[i]);
+            rb.setId(1000 + i);
+            inkGroup.addView(rb);
+            if (i == savedInk) rb.setChecked(true);
+        }
+        inkGroup.setOnCheckedChangeListener((group, checkedId) -> save("inkMode", checkedId - 1000));
+        body.addView(inkGroup);
+
+        Button applePreset = new Button(this);
+        applePreset.setText("一键应用：苹果液态玻璃预设");
+        applePreset.setOnClickListener(v -> {
+            save("followSystem", 0);
+            save("degree", 90);
+            save("keys", 68);
+            save("blur", 25);
+            save("glass", 80);
+            recreate();
+        });
+        body.addView(applePreset);
+
+        heading("AI 帮写");
+        Switch aiSwitch = new Switch(this);
+        aiSwitch.setText("工具栏右侧按钮改为 AI 文案创作");
+        aiSwitch.setChecked(prefs.getInt("aiWriting", 1) == 1);
+        aiSwitch.setOnCheckedChangeListener((button, checked) -> save("aiWriting", checked ? 1 : 0));
+        body.addView(aiSwitch);
+        text("开启后点击工具栏最右侧“收起键盘”按钮将直接弹出荣耀 AI 文案创作；关闭恢复原功能。", 13);
 
         heading("按键振动");
         Switch custom = new Switch(this);

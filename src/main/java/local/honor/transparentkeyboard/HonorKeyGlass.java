@@ -20,6 +20,7 @@ final class HonorKeyGlass {
     private static final LruCache<String, RenderNode> plates = new LruCache<>(176);
     private static final Paint contrastPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static WeakReference<Object> root = new WeakReference<>(null);
+    private static float appliedBackdropRadius = -1f;
     private static WeakReference<View> visiblePanel = new WeakReference<>(null);
     // Keep the backdrop active with the near-zero radius used by Honor for clear tiles.
     private static final float BACKDROP_RADIUS = 0.1f;
@@ -34,7 +35,7 @@ final class HonorKeyGlass {
 
     private HonorKeyGlass() {}
 
-    static void prepare(View panel, boolean enabled) {
+    static void prepare(View panel, boolean enabled, int blurSetting) {
         if (failed || !panel.isHardwareAccelerated()) return;
         try {
             Object current = XposedHelpers.callMethod(panel, "getViewRootImpl");
@@ -43,13 +44,15 @@ final class HonorKeyGlass {
             if (previous != null && (previous != current || !enabled)) {
                 setRootMaterial(previous, null);
                 root.clear();
+                appliedBackdropRadius = -1f;
             }
             if (!enabled) return;
             if (!panel.isShown()) return;
-            if (root.get() == current) return;
+            float radius = blurSetting > 0 ? (float) blurSetting : BACKDROP_RADIUS;
+            if (root.get() == current && appliedBackdropRadius == radius) return;
             Object material = create(ANDROID + "LiquidGlassMaterial");
             Object blur = create(ANDROID + ATOMIC + "BlurParam");
-            XposedHelpers.callMethod(blur, "setRadius", BACKDROP_RADIUS);
+            XposedHelpers.callMethod(blur, "setRadius", radius);
             XposedHelpers.callMethod(material, "setBlurParam", blur);
             setRootMaterial(current, material);
             if (previous != current) {
@@ -58,7 +61,8 @@ final class HonorKeyGlass {
                 toolbarSlots.clear();
             }
             root = new WeakReference<>(current);
-            XposedBridge.log("HonorGlass: keyboard backdrop ready, blur=" + BACKDROP_RADIUS);
+            appliedBackdropRadius = radius;
+            XposedBridge.log("HonorGlass: keyboard backdrop ready, blur=" + radius);
         } catch (Throwable error) {
             fail(error);
         }
@@ -70,7 +74,7 @@ final class HonorKeyGlass {
     }
 
     static boolean drawPanel(View panel, Canvas canvas, RectF bounds, float corner,
-                             int transparency, boolean night) {
+                             int transparency, boolean night, int blurSetting) {
         if (failed || root.get() == null || !canvas.isHardwareAccelerated()
                 || bounds.isEmpty()) return false;
         int left = Math.round(bounds.left);
@@ -79,11 +83,12 @@ final class HonorKeyGlass {
         int height = Math.round(bounds.height());
         int alpha = Math.round(115 * (100 - transparency) / 100f);
         int color = (alpha << 24) | (night ? 0x151823 : 0xffffff);
-        String key = "panel:" + left + ":" + top + ":" + width + ":" + height + ":" + color;
+        float panelBlur = blurSetting > 0 ? (float) blurSetting : BACKDROP_RADIUS;
+        String key = "panel:" + left + ":" + top + ":" + width + ":" + height + ":" + color + ":" + panelBlur;
         try {
             RenderNode base = plates.get(key);
             if (base == null) {
-                base = createPlate(left, top, width, height, Math.round(corner), color, true, false);
+                base = createPlate(left, top, width, height, Math.round(corner), color, true, false, panelBlur);
                 plates.put(key, base);
             }
             canvas.drawRenderNode(base);
@@ -111,8 +116,13 @@ final class HonorKeyGlass {
         int shortSide = Math.min(width, height);
         int radius = Math.round(toolbar ? corner : Math.max(corner, shortSide * 0.32f));
         int alpha = Math.round(210 * (100 - transparency) / 100f);
+        HonorBackdropTone.Tone tone = HonorBackdropTone.current();
+        if (tone == HonorBackdropTone.Tone.DARK) alpha = Math.max(alpha, 34);
+        else if (tone == HonorBackdropTone.Tone.LIGHT) alpha = Math.max(alpha, 42);
         if (pressed) alpha = Math.min(250, alpha + 50);
-        int color = (alpha << 24) | (night ? 0x141722 : 0xffffff);
+        int tintRgb = tone == HonorBackdropTone.Tone.DARK ? 0x282c3a
+                : (tone == HonorBackdropTone.Tone.LIGHT ? 0xffffff : (night ? 0x141722 : 0xffffff));
+        int color = (alpha << 24) | tintRgb;
         int left = Math.round(bounds.left);
         int top = Math.round(bounds.top);
         String slot = (toolbar ? "toolbar:" : "key:") + left + ":" + top + ":" + width + ":" + height;
@@ -120,7 +130,7 @@ final class HonorKeyGlass {
         try {
             RenderNode plate = plates.get(key);
             if (plate == null) {
-                plate = createPlate(left, top, width, height, radius, color, false, !toolbar);
+                plate = createPlate(left, top, width, height, radius, color, false, !toolbar, BACKDROP_RADIUS);
                 plates.put(key, plate);
             }
             canvas.drawRenderNode(plate);
@@ -170,7 +180,7 @@ final class HonorKeyGlass {
     }
 
     private static RenderNode createPlate(int left, int top, int width, int height,
-                                          int radius, int color, boolean panel, boolean keycap)
+                                          int radius, int color, boolean panel, boolean keycap, float panelBlur)
             throws Exception {
         RenderNode node = new RenderNode("Honor keyboard glass");
         node.setPosition(left, top, left + width, top + height);
@@ -180,7 +190,7 @@ final class HonorKeyGlass {
         Object material = XposedHelpers.callStaticMethod(type(HONOR + "HnMaterialFactory"),
                 "createMaterial", 2);
         Object blur = create(HONOR + ATOMIC + "BlurParamEx");
-        XposedHelpers.callMethod(blur, "setRadius", panel || keycap ? BACKDROP_RADIUS : 0.4f);
+        XposedHelpers.callMethod(blur, "setRadius", panel ? panelBlur : (keycap ? BACKDROP_RADIUS : 0.4f));
         XposedHelpers.callMethod(blur, "setMultiMaskColors", new int[]{color},
                 new BlendMode[]{BlendMode.SRC_OVER});
         XposedHelpers.callMethod(material, "setBlurParamEx", blur);
